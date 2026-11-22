@@ -1,0 +1,34 @@
+name: Filters
+
+on:
+  pull_request:
+    paths: ["filters/**", "tools/build_index.py"]
+  push:
+    branches: [main]
+    paths: ["filters/**", "tools/build_index.py"]
+
+permissions:
+  contents: write
+
+jobs:
+  index:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate filters
+        if: github.event_name == 'pull_request'
+        run: python3 tools/build_index.py --check
+      - name: Rebuild index.json
+        if: github.event_name == 'push'
+        run: |
+          python3 tools/build_index.py
+          if ! git diff --quiet index.json; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898599+github-actions[bot]@users.noreply.github.com"
+            git add index.json
+            git commit -m "Rebuild filter index"
+            git push
+          fi
