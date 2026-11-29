@@ -41,7 +41,7 @@ foreach ($f in $files) {
 
 New-Item -ItemType Directory -Force -Path $vlc | Out-Null
 $lines = @(Get-RcLines)
-if (Test-Path $rc) { Copy-Item -LiteralPath $rc -Destination "$rc.cleancuts-backup" -Force }
+if ((Test-Path $rc) -and -not (Test-Path "$rc.cleancuts-backup")) { Copy-Item -LiteralPath $rc -Destination "$rc.cleancuts-backup" }
 if ($lines -match "intf=cleancuts_intf") {
   Write-Host "Background script already enabled."
 } else {

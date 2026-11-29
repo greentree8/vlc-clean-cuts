@@ -66,9 +66,10 @@ done
 # Turn on the background script: extraintf=...:luaintf{intf=cleancuts_intf}
 mkdir -p "$(dirname "$RC")"
 touch "$RC"
-cp "$RC" "$RC.cleancuts-backup"
+# Keep the very first backup (the settings from before Clean Cuts).
+[ -e "$RC.cleancuts-backup" ] || cp "$RC" "$RC.cleancuts-backup"
 if grep -q "intf=cleancuts_intf" "$RC"; then
-  echo "Background script already enabled."
+  ALREADY=1
 elif grep -q '^extraintf=..*' "$RC"; then
   sed -i.tmp "s/^extraintf=\(..*\)$/extraintf=\1:$ENTRY/" "$RC" && rm -f "$RC.tmp"
 elif grep -q '^extraintf=$' "$RC"; then
@@ -79,7 +80,11 @@ elif grep -q '^#extraintf=' "$RC"; then
 else
   printf '\n[core]\nextraintf=%s\n' "$ENTRY" >> "$RC"
 fi
-echo "Enabled the background script in $RC (backup: $RC.cleancuts-backup)."
+if [ -n "${ALREADY:-}" ]; then
+  echo "Background script already enabled in $RC."
+else
+  echo "Enabled the background script in $RC (backup: $RC.cleancuts-backup)."
+fi
 echo
 echo -e "Done! Start VLC, play a video, then open the Clean Cuts window:\n  Mac: VLC menu > Extensions > Clean Cuts     Linux: View > Clean Cuts"
 echo "Installed Clean Cuts v$VERSION."
