@@ -8,24 +8,25 @@
 ]]
 
 local cc
-do
+
+local function load_module()
   local ok, mod = pcall(require, "cleancuts")
-  if ok then
-    cc = mod
-  else
-    -- Fallback: load the module relative to this file.
-    local src = debug.getinfo(1, "S").source:gsub("^@", "")
-    local root = src:match("^(.*)[/\\]extensions[/\\][^/\\]+$")
-    cc = dofile(root .. "/modules/cleancuts.lua")
-  end
+  if ok and type(mod) == "table" then return mod end
+  -- Fallback: load the module relative to this file. VLC scans extension
+  -- descriptors with a stubbed require, so defer this until activation.
+  local src = debug.getinfo(1, "S").source:gsub("^@", "")
+  local root = src:match("^(.*)[/\\]extensions[/\\][^/\\]+$")
+  return dofile(root .. "/modules/cleancuts.lua")
 end
 
 function descriptor()
   return {
     title = "Clean Cuts",
-    version = cc.VERSION,
+    -- Keep descriptor() independent of require: VLC calls it while scanning
+    -- extensions with module loading disabled.
+    version = "1.1.1",
     author = "greentree8",
-    url = cc.REPO_URL,
+    url = "https://github.com/greentree8/vlc-clean-cuts",
     shortdesc = "Clean Cuts",
     description = "Skip scenes, mute swear words and mask subtitles. Mark filters while you watch and share them.",
     capabilities = { "input-listener" },
@@ -201,6 +202,27 @@ end
 function on_skip_last()
   local t = now()
   if t then add_event(t - 10, t, "skip", category_value() == "language" and "other" or category_value()) end
+end
+
+local function request_playback_test(var_name, seconds, description)
+  if not media then set(w.mark_status, "Play a video first."); return end
+  if not cc.intf_running() then
+    set(w.mark_status, "Background script not running; playback test unavailable.")
+    return
+  end
+  local t = now()
+  if not t then set(w.mark_status, "Play a video first."); return end
+  local ok = pcall(vlc.var.set, vlc.object.libvlc(), var_name, t + seconds)
+  if not ok then set(w.mark_status, "Could not request playback test."); return end
+  set(w.mark_status, description)
+end
+
+function on_test_mute()
+  request_playback_test(cc.TEST_MUTE_UNTIL_VAR, 2, "Test mute requested: expect 2 seconds of silence.")
+end
+
+function on_test_skip()
+  request_playback_test(cc.TEST_SKIP_TO_VAR, 5, "Test skip requested: expect a 5-second jump.")
 end
 
 ---------------------------------------------------------------------------
@@ -400,7 +422,7 @@ end
 ---------------------------------------------------------------------------
 
 local function build_dialog()
-  d = vlc.dialog("Clean Cuts")
+  d = vlc.dialog("Clean Cuts v" .. cc.VERSION)
   local r = 1
   w.status = d:add_label("", 1, r, 6, 1); r = r + 1
 
@@ -420,7 +442,9 @@ local function build_dialog()
   d:add_button("Mark end", on_mark_end, 4, r, 1, 1)
   d:add_button("Mute last 3s", on_mute_last, 5, r, 1, 1)
   d:add_button("Skip last 10s", on_skip_last, 6, r, 1, 1); r = r + 1
-  w.mark_status = d:add_label("", 1, r, 6, 1); r = r + 1
+  w.mark_status = d:add_label("", 1, r, 2, 1)
+  d:add_button("Test mute (2s)", on_test_mute, 3, r, 2, 1)
+  d:add_button("Test skip (+5s)", on_test_skip, 5, r, 2, 1); r = r + 1
 
   w.list = d:add_list(1, r, 6, 1); r = r + 1
   d:add_button("Go to", on_goto, 1, r, 1, 1)
@@ -473,6 +497,7 @@ end
 ---------------------------------------------------------------------------
 
 function activate()
+  cc = load_module()
   settings = cc.load_settings()
   cc.load_words() -- creates the default word list on first run
   build_dialog()

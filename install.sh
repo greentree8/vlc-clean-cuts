@@ -5,6 +5,7 @@
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ENTRY='luaintf{intf=cleancuts_intf}'
+VERSION="$(awk -F'"' '/^M\.VERSION = / { print $2; exit }' "$HERE/lua/modules/cleancuts.lua")"
 
 case "$(uname)" in
   Darwin)
@@ -81,3 +82,4 @@ fi
 echo "Enabled the background script in $RC (backup: $RC.cleancuts-backup)."
 echo
 echo -e "Done! Start VLC, play a video, then open the Clean Cuts window:\n  Mac: VLC menu > Extensions > Clean Cuts     Linux: View > Clean Cuts"
+echo "Installed Clean Cuts v$VERSION."

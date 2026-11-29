@@ -7,6 +7,8 @@ $vlc   = Join-Path $env:APPDATA "vlc"
 $lua   = Join-Path $vlc "lua"
 $rc    = Join-Path $vlc "vlcrc"
 $entry = "luaintf{intf=cleancuts_intf}"
+$versionMatch = [regex]::Match((Get-Content -LiteralPath (Join-Path $here "lua\modules\cleancuts.lua") -Raw), '(?m)^M\.VERSION\s*=\s*"([^"]+)"')
+$version = $versionMatch.Groups[1].Value
 $files = @("modules\cleancuts.lua", "intf\cleancuts_intf.lua", "extensions\cleancuts.lua")
 
 if (Get-Process vlc -ErrorAction SilentlyContinue) {
@@ -55,3 +57,4 @@ if ($lines -match "intf=cleancuts_intf") {
 }
 Write-Host ""
 Write-Host "Done! Start VLC, play a video, then open View > Clean Cuts."
+Write-Host "Installed Clean Cuts v$version."

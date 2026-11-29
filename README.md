@@ -127,6 +127,8 @@ Each item appears in the list. Select one to:
 
 Changes are saved and take effect immediately.
 
+Use **Test mute (2s)** and **Test skip (+5s)** beside the marking status to check that playback filtering is active. These temporary checks do not add events to your filter; Clean Cuts shows a brief on-screen message when each one runs.
+
 Optionally, fill in **Title / season / episode** and press **Save info** (it's guessed from the file name). This matters when you share.
 
 > **Tip:** while marking, uncheck **Filtering on** (under *What to filter*) and press *Apply settings*, so earlier skips don't jump you around. Turn it back on when you're done.

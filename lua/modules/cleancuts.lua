@@ -18,7 +18,7 @@
 local json = require "dkjson"
 
 local M = {}
-M.VERSION = "1.0.0"
+M.VERSION = "1.1.1"
 M.REPO_URL = "https://github.com/greentree8/vlc-clean-cuts"
 M.RAW_BASE = "https://raw.githubusercontent.com/greentree8/vlc-clean-cuts/main/"
 M.INDEX_URL = M.RAW_BASE .. "index.json"
@@ -706,6 +706,8 @@ end
 
 M.REV_VAR = "cleancuts-rev"
 M.ALIVE_VAR = "cleancuts-intf"
+M.TEST_MUTE_UNTIL_VAR = "cleancuts-test-mute-until"
+M.TEST_SKIP_TO_VAR = "cleancuts-test-skip-to"
 
 -- Tell the background script to reload the filter.
 function M.signal_reload()

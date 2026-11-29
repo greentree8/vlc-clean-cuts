@@ -17,6 +17,8 @@ local SKIP_LEAD = 0.05
 local libvlc = vlc.object.libvlc()
 pcall(vlc.var.create, libvlc, cc.REV_VAR, 0)
 pcall(vlc.var.create, libvlc, cc.ALIVE_VAR, cc.VERSION)
+pcall(vlc.var.create, libvlc, cc.TEST_MUTE_UNTIL_VAR, 0)
+pcall(vlc.var.create, libvlc, cc.TEST_SKIP_TO_VAR, 0)
 
 local state = {
   uri = nil,
@@ -31,33 +33,61 @@ local function log(msg) vlc.msg.info("[cleancuts] " .. msg) end
 local function osd(msg) pcall(vlc.osd.message, msg) end
 
 ---------------------------------------------------------------------------
--- Muting (uses the audio output's mute switch, so the volume level is untouched)
+-- Muting (temporarily lowers VLC's volume, then restores the saved level)
 ---------------------------------------------------------------------------
 
 local function mute_flag_path() return cc.join(cc.datadir(), "muted.flag") end
 
+local function mute_value(value)
+  if type(value) == "boolean" then return value end
+  if type(value) == "number" then return value ~= 0 end
+  if type(value) == "string" then
+    local v = value:lower()
+    if v == "true" or v == "yes" or v == "on" or v == "1" then return true end
+    if v == "false" or v == "no" or v == "off" or v == "0" then return false end
+  end
+  return nil
+end
+
 local function set_mute(on)
   local aout = vlc.object.aout()
-  if aout and pcall(vlc.var.set, aout, "mute", on) then
-    state.muted = on
-  elseif on then
-    state.saved_volume = vlc.volume.get()
-    vlc.volume.set(0)
-    state.muted = true
+  if on then
+    -- Set VLC's playback volume directly. The output mute flag can report a
+    -- successful change on some builds without silencing the audio.
+    local volume = vlc.volume.get()
+    if type(volume) == "number" then
+      if state.saved_volume == nil then state.saved_volume = volume end
+      vlc.volume.set(0)
+      state.muted = true
+    elseif aout then
+      pcall(vlc.var.set, aout, "mute", true)
+      local ok, actual = pcall(vlc.var.get, aout, "mute")
+      state.muted = ok and mute_value(actual) == true
+    end
   else
-    if state.saved_volume then vlc.volume.set(state.saved_volume) end
+    if aout then pcall(vlc.var.set, aout, "mute", false) end
+    if state.saved_volume ~= nil then vlc.volume.set(state.saved_volume) end
     state.saved_volume = nil
     state.muted = false
   end
   -- Remember that we muted, so a crash mid-mute doesn't leave VLC silent next time.
-  if on then cc.write_file(mute_flag_path(), "1") else os.remove(mute_flag_path()) end
+  if on then
+    local marker = state.saved_volume ~= nil and ("volume:" .. tostring(state.saved_volume)) or "1"
+    cc.write_file(mute_flag_path(), marker)
+  else
+    os.remove(mute_flag_path())
+  end
 end
 
 local function is_muted_now()
+  if state.saved_volume ~= nil then return true end
   local aout = vlc.object.aout()
   if aout then
     local ok, v = pcall(vlc.var.get, aout, "mute")
-    if ok then return v end
+    if ok then
+      local muted = mute_value(v)
+      if muted ~= nil then return muted end
+    end
   end
   return state.muted
 end
@@ -115,8 +145,10 @@ end
 ---------------------------------------------------------------------------
 
 local function step()
-  if state.fix_stale and vlc.object.aout() then
-    pcall(vlc.var.set, vlc.object.aout(), "mute", false)
+  if state.fix_stale then
+    local aout = vlc.object.aout()
+    if aout then pcall(vlc.var.set, aout, "mute", false) end
+    if state.stale_volume ~= nil then vlc.volume.set(state.stale_volume) end
     os.remove(mute_flag_path())
     state.fix_stale = false
   end
@@ -153,6 +185,17 @@ local function step()
   end
   local want_mute = false
 
+  local test_skip_ok, test_skip_to = pcall(vlc.var.get, libvlc, cc.TEST_SKIP_TO_VAR)
+  if test_skip_ok and type(test_skip_to) == "number" and test_skip_to > 0 then
+    pcall(vlc.var.set, libvlc, cc.TEST_SKIP_TO_VAR, 0)
+    if test_skip_to > t then
+      vlc.var.set(input, "time", math.floor(test_skip_to * 1000000))
+      t = test_skip_to
+      state.last_skip = nil
+      osd("Clean Cuts test skip (+5s)")
+    end
+  end
+
   for _, e in ipairs(state.events) do
     if e.start > t + MUTE_LEAD then break end -- sorted by start time
     if e.action == "skip" then
@@ -169,6 +212,18 @@ local function step()
     end
   end
 
+  local test_mute_ok, test_mute_until = pcall(vlc.var.get, libvlc, cc.TEST_MUTE_UNTIL_VAR)
+  if test_mute_ok and type(test_mute_until) == "number" and test_mute_until > t then
+    if not state.test_mute_active then osd("Clean Cuts test mute (2 seconds)") end
+    state.test_mute_active = true
+    want_mute = true
+  else
+    state.test_mute_active = false
+    if test_mute_ok and type(test_mute_until) == "number" and test_mute_until > 0 then
+      pcall(vlc.var.set, libvlc, cc.TEST_MUTE_UNTIL_VAR, 0)
+    end
+  end
+
   if want_mute then
     -- If the viewer already muted VLC themselves, leave it alone.
     if not is_muted_now() then set_mute(true) end
@@ -177,8 +232,12 @@ local function step()
   end
 end
 
--- Undo a mute left behind by a crash.
-if cc.exists(mute_flag_path()) then state.fix_stale = true end
+-- Undo a mute left behind by a crash, including restoring a volume-based mute.
+local stale_mute = cc.read_file(mute_flag_path())
+if stale_mute then
+  state.fix_stale = true
+  state.stale_volume = tonumber(stale_mute:match("^volume:(%-?[%d%.]+)$"))
+end
 
 log("background script started (v" .. cc.VERSION .. ")")
 while true do
