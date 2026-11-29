@@ -24,7 +24,7 @@ function descriptor()
     title = "Clean Cuts",
     -- Keep descriptor() independent of require: VLC calls it while scanning
     -- extensions with module loading disabled.
-    version = "1.1.1",
+    version = "1.1.2",
     author = "greentree8",
     url = "https://github.com/greentree8/vlc-clean-cuts",
     shortdesc = "Clean Cuts",
@@ -309,13 +309,12 @@ end
 
 function on_scan()
   if not media then set(w.mark_status, "Play a video first.") return end
-  local srt = cc.find_local_srt(media.path)
-  if not srt then
-    set(w.mark_status, "No .srt file next to the video. Use View > VLSub to download one, then try again.")
+  local cues, subtitle_source = cc.load_subtitles(media, vlc.object.input())
+  if not cues then
+    set(w.mark_status, "No readable subtitle file or selected embedded text track. Bitmap tracks are skipped.")
     return
   end
   local f = ensure_filter()
-  local cues = cc.parse_srt(cc.read_file(srt))
   if not f.sync then f.sync = { cues = {} } for i, c in ipairs(cc.cue_starts(cues)) do f.sync.cues[i] = cc.to_ref(f, c) end end
   local mutes, _, hits = cc.scan_cues(cues, cc.load_words(), settings.mute_mode)
   -- Replace results of any earlier scan.
@@ -327,7 +326,8 @@ function on_scan()
   end
   f.events = kept
   save()
-  set(w.mark_status, string.format("Found %d words in the subtitles; added %d mutes.", hits, #mutes))
+  local source_label = subtitle_source and subtitle_source:match("^(embedded .*)") or "subtitles"
+  set(w.mark_status, string.format("Found %d words; added %d mutes (%s).", hits, #mutes, source_label))
   refresh_all()
 end
 
@@ -402,10 +402,10 @@ function on_export()
   if (not filter.title or filter.title == "") then set(w.share_status, "Fill in the title first (and Save info).") return end
   local copy = cc.export_copy(filter)
   if not copy.sync and media then
-    local srt = cc.find_local_srt(media.path)
-    if srt then
+    local cues = cc.load_subtitles(media, vlc.object.input())
+    if cues then
       copy.sync = { cues = {} }
-      for i, c in ipairs(cc.cue_starts(cc.parse_srt(cc.read_file(srt)))) do copy.sync.cues[i] = cc.to_ref(filter, c) end
+      for i, c in ipairs(cc.cue_starts(cues)) do copy.sync.cues[i] = cc.to_ref(filter, c) end
     end
   end
   local path = cc.join(cc.datadir(), "export", cc.export_name(filter) .. ".json")

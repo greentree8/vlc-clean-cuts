@@ -18,7 +18,7 @@
 local json = require "dkjson"
 
 local M = {}
-M.VERSION = "1.1.1"
+M.VERSION = "1.1.2"
 M.REPO_URL = "https://github.com/greentree8/vlc-clean-cuts"
 M.RAW_BASE = "https://raw.githubusercontent.com/greentree8/vlc-clean-cuts/main/"
 M.INDEX_URL = M.RAW_BASE .. "index.json"
@@ -361,6 +361,174 @@ function M.find_local_srt(video_path)
   return nil
 end
 
+-- Parse ASS/SSA text tracks exported by mkvextract. Bitmap subtitle formats are
+-- deliberately not OCR'd: when we cannot read the selected track, return no cues.
+function M.parse_ass(text)
+  local cues, format = {}, nil
+  if not text then return cues end
+  text = text:gsub("^\239\187\191", ""):gsub("\r\n", "\n"):gsub("\r", "\n")
+  local function fields(line)
+    local out = {}
+    for part in (line .. ","):gmatch("(.-),") do out[#out + 1] = M.trim(part) end
+    return out
+  end
+  local function ass_time(s)
+    local h, m, sec, cs = s:match("^(%d+):(%d%d):(%d%d)%.(%d%d)$")
+    if not h then return nil end
+    return tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(sec) + tonumber(cs) / 100
+  end
+  for line in (text .. "\n"):gmatch("(.-)\n") do
+    if line:match("^%s*Format:") then
+      format = fields(line:gsub("^%s*Format:%s*", ""))
+    elseif line:match("^Dialogue:") and format then
+      local rest, values = line:gsub("^Dialogue:%s*", ""), {}
+      -- Text is last in ASS's Format declaration and may contain commas.
+      for i = 1, #format - 1 do
+        local p, n = rest:find("^([^,]*),")
+        if not p then values[#values + 1] = rest; rest = ""; break end
+        values[#values + 1], rest = n and rest:sub(1, n - 1) or "", rest:sub(n + 1)
+      end
+      values[#values + 1] = rest
+      local ix = {}
+      for i, key in ipairs(format) do ix[key:lower()] = i end
+      local start = ass_time(values[ix.start] or "")
+      local stop = ass_time(values[ix["end"]] or "")
+      local body = values[ix.text] or ""
+      if start and stop and stop > start then
+        body = body:gsub("{[^}]*}", ""):gsub("\\[Nn]", "\n"):gsub("\\h", " ")
+        cues[#cues + 1] = { start = start, stop = stop, text = body }
+      end
+    end
+  end
+  table.sort(cues, function(a, b) return a.start < b.start end)
+  return cues
+end
+
+local function shell_quote(s)
+  return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function command_output(command)
+  if not io.popen then return nil end
+  local ok, pipe = pcall(io.popen, command, "r")
+  if not ok or not pipe then return nil end
+  local output = pipe:read("*a")
+  pcall(function() pipe:close() end)
+  return output
+end
+
+local tool_cache = {}
+local function mkvtool(name)
+  if tool_cache[name] ~= nil then return tool_cache[name] or nil end
+  local candidates = { name, "/opt/homebrew/bin/" .. name, "/usr/local/bin/" .. name,
+    "/Applications/MKVToolNix.app/Contents/MacOS/" .. name }
+  for _, path in ipairs(candidates) do
+    local version = command_output(shell_quote(path) .. " --version 2>/dev/null")
+    if version and version:lower():find(name .. " v", 1, true) then
+      tool_cache[name] = path
+      return path
+    end
+  end
+  tool_cache[name] = false
+  return nil
+end
+
+-- Map VLC's selected subtitle choice to Matroska's ordered subtitle tracks.
+-- The count and visible label must agree before extraction; if VLC has extra,
+-- missing or ambiguous tracks, fail closed instead of guessing a language.
+function M.load_selected_mkv_subtitles(media, input)
+  if not media or not media.path or not input or M.SEP == "\\" then return nil, nil, "unavailable" end
+  if not media.path:lower():match("%.mkv$") then return nil, nil, "not-mkv" end
+  local ok, selected = pcall(vlc.var.get, input, "spu-es")
+  if not ok or type(selected) ~= "number" or selected < 0 then return nil, nil, "no-track" end
+  local ok_list, values, labels = pcall(vlc.var.get_list, input, "spu-es")
+  if not ok_list or type(values) ~= "table" or type(labels) ~= "table" then return nil, nil, "unavailable" end
+  local selected_order, selected_label, vlc_count = nil, nil, 0
+  for i, value in ipairs(values) do
+    local id = tonumber(value)
+    if id and id >= 0 then
+      vlc_count = vlc_count + 1
+      if id == selected then selected_order, selected_label = vlc_count, labels[i] end
+    end
+  end
+  if not selected_order then return nil, nil, "unavailable" end
+
+  local merge_tool, extract_tool = mkvtool("mkvmerge"), mkvtool("mkvextract")
+  if not merge_tool or not extract_tool then return nil, nil, "unavailable" end
+  local listing = command_output(shell_quote(merge_tool) .. " -J " .. shell_quote(media.path) .. " 2>/dev/null")
+  if not listing then return nil, nil, "unavailable" end
+  local doc, _, err = M.json.decode(listing)
+  if err or type(doc) ~= "table" then return nil, nil, "unavailable" end
+  local tracks = {}
+  for _, track in ipairs(doc.tracks or {}) do
+    if track.type == "subtitles" then tracks[#tracks + 1] = track end
+  end
+  table.sort(tracks, function(a, b)
+    return tonumber(a.properties and a.properties.number or 0) < tonumber(b.properties and b.properties.number or 0)
+  end)
+  if #tracks ~= vlc_count then return nil, nil, "unavailable" end
+  local chosen = tracks[selected_order]
+  if not chosen then return nil, nil, "unavailable" end
+
+  local props = chosen.properties or {}
+  local function norm(s) return (tostring(s or ""):lower():gsub("[^%w]", "")) end
+  local label = norm(selected_label)
+  local name = norm(props.track_name)
+  if name ~= "" and not label:find(name, 1, true) then return nil, nil, "unavailable" end
+  if name == "" then
+    local lang = (props.language_ietf or props.language or ""):lower():match("^([a-z]+)") or ""
+    local language_names = {
+      en = "english", eng = "english", fr = "french", fra = "french", fre = "french",
+      es = "spanish", spa = "spanish", de = "german", deu = "german", ger = "german",
+      it = "italian", ita = "italian", pt = "portuguese", por = "portuguese",
+      ja = "japanese", jpn = "japanese", zh = "chinese", zho = "chinese", chi = "chinese",
+      ko = "korean", kor = "korean", ru = "russian", rus = "russian", nl = "dutch",
+      nld = "dutch", dut = "dutch", und = "undetermined",
+    }
+    local expected = norm(language_names[lang] or "")
+    if expected ~= "" and expected ~= "undetermined" and not label:find(expected, 1, true) then
+      return nil, nil, "unavailable"
+    end
+  end
+
+  local codec = chosen.properties and chosen.properties.codec_id or ""
+  local ext
+  if codec == "S_TEXT/UTF8" or codec == "S_TEXT/ASCII" then ext = "srt"
+  elseif codec == "S_TEXT/ASS" or codec == "S_ASS" then ext = "ass"
+  elseif codec == "S_TEXT/SSA" then ext = "ssa"
+  else return nil, nil, "unreadable" end -- Includes PGS/VobSub and unknown/image codecs.
+
+  local track_id = tonumber(chosen.id)
+  if not track_id or track_id < 0 or track_id ~= math.floor(track_id) then return nil, nil, "unreadable" end
+  local key = M.media_hash(media) or M.slug(media.filename or media.name)
+  local target = M.join(M.datadir(), "embedded-" .. key .. "-track" .. track_id .. "." .. ext)
+  if not M.exists(target) then
+    local command = shell_quote(extract_tool) .. " tracks " .. shell_quote(media.path) .. " " ..
+      tostring(track_id) .. ":" .. shell_quote(target) .. " >/dev/null 2>&1"
+    command_output(command)
+  end
+  local contents = M.read_file(target)
+  if not contents or #contents == 0 then return nil, nil, "unreadable" end
+  local cues = ext == "srt" and M.parse_srt(contents) or M.parse_ass(contents)
+  if #cues == 0 then return nil, nil, "unreadable" end
+  return cues, string.format("embedded %s subtitle (track ID %d)", codec, track_id), "ok"
+end
+
+function M.load_subtitles(media, input)
+  if media and media.path and media.path:lower():match("%.mkv$") then
+    local cues, source, status = M.load_selected_mkv_subtitles(media, input)
+    if cues then return cues, source end
+    -- Never silently substitute a sidecar or a different embedded language
+    -- for a selected MKV track Clean Cuts could not identify and read.
+    return nil
+  end
+  local srt = M.find_local_srt(media and media.path)
+  if srt then return M.parse_srt(M.read_file(srt)), srt end
+  local cues, source = M.load_selected_mkv_subtitles(media, input)
+  if cues then return cues, source end
+  return nil
+end
+
 function M.cue_starts(cues)
   local t = {}
   for i, c in ipairs(cues) do t[i] = math.floor(c.start * 100 + 0.5) / 100 end
@@ -557,8 +725,8 @@ function M.new_filter(media)
     events = {},
     ["local"] = { offset = 0, scale = 1, method = "exact" },
   }
-  local srt = M.find_local_srt(media.path)
-  if srt then f.sync = { cues = M.cue_starts(M.parse_srt(M.read_file(srt))) } end
+  local cues = M.load_subtitles(media, vlc.object.input())
+  if cues then f.sync = { cues = M.cue_starts(cues) } end
   return f
 end
 
@@ -572,9 +740,9 @@ function M.ensure_alignment(filter, media, path, force)
   if filter.media and filter.media.oshash and h and filter.media.oshash == h then
     L.offset, L.scale, L.method = 0, 1, "exact"
   else
-    local srt = M.find_local_srt(media.path)
-    if filter.sync and filter.sync.cues and srt then
-      local res, err = M.align(filter.sync.cues, M.cue_starts(M.parse_srt(M.read_file(srt))))
+    local cues = M.load_subtitles(media, vlc.object.input())
+    if filter.sync and filter.sync.cues and cues then
+      local res, err = M.align(filter.sync.cues, M.cue_starts(cues))
       if res then
         L.offset, L.scale, L.method, L.matched, L.quality = res.offset, res.scale, "auto", res.matched, res.quality
       else
@@ -582,7 +750,7 @@ function M.ensure_alignment(filter, media, path, force)
       end
     else
       L.offset, L.scale, L.method = L.offset or 0, L.scale or 1, "manual"
-      L.note = srt and "filter has no subtitle timing" or "no .srt subtitle file next to the video"
+      L.note = cues and "filter has no subtitle timing" or "no readable subtitle track selected"
     end
   end
   if path then M.save_json(path, filter) end

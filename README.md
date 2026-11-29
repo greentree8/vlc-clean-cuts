@@ -100,6 +100,8 @@ If the video has a subtitle file (`.srt`) with the same name in the same folder,
 
 **No subtitle file?** Use VLC's built-in subtitle downloader: **View → VLSub** (Mac: **VLC → Extensions → VLSub**). Search, then download. It saves the `.srt` next to the video with the right name.
 
+For an `.mkv`, Clean Cuts can scan the subtitle track selected in VLC when [MKVToolNix](https://mkvtoolnix.download/) command-line tools (`mkvmerge` and `mkvextract`) are installed and discoverable by Clean Cuts (macOS/Linux). On Mac with Homebrew, install them with `brew install mkvtoolnix`. Text SubRip and ASS/SSA tracks are supported. Bitmap tracks such as PGS and VobSub, unavailable tools, and tracks Clean Cuts cannot identify are skipped; it won't scan a different embedded language as a substitute. This automatic scan adds mute events and can create a masked sidecar track when masking is enabled.
+
 Options in the **Subtitles & swear words** section:
 
 | Option | What it does |
@@ -243,7 +245,7 @@ Muting uses VLC's mute switch, so your volume level isn't changed. If you had al
   - Make sure **Filtering on** is checked and the item's category is checked under *What to filter*.
   - Check the **Timing** line. If it says *manual offset* and things are off, nudge it or add a subtitle file and press **Auto-align**.
 - **Swear words aren't muted.**
-  - Clean Cuts needs an `.srt` file next to the video with a matching name. Subtitles built into the video (e.g. inside an `.mkv`) can't be read; download an `.srt` with VLSub.
+  - For regular video files, Clean Cuts needs a matching `.srt` file next to the video. For `.mkv`, select a text subtitle track in VLC and install MKVToolNix command-line tools. Image-based tracks such as PGS/VobSub aren't readable by this scan.
   - Also check that the word is in your word list.
 - **Muting is a little early or late.**
   - *Mute just the word* estimates timing from the word's position in the subtitle line. Switch to *Mute the whole line* to be safe.

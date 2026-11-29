@@ -22,6 +22,7 @@ pcall(vlc.var.create, libvlc, cc.TEST_SKIP_TO_VAR, 0)
 
 local state = {
   uri = nil,
+  spu_id = nil,
   events = {},
   muted = false,
   last_skip = nil,
@@ -115,9 +116,9 @@ local function reload()
   end
 
   if (settings.auto_mute_subtitles or settings.mask_subtitles) and media.path then
-    local srt = cc.find_local_srt(media.path)
-    if srt then
-      local cues = cc.parse_srt(cc.read_file(srt))
+    local cues, subtitle_source = cc.load_subtitles(media, vlc.object.input())
+    if cues then
+      if subtitle_source and subtitle_source:match("^embedded") then log("scanning " .. subtitle_source) end
       local mutes, masked, hits = cc.scan_cues(cues, cc.load_words(), settings.mute_mode)
       if settings.auto_mute_subtitles and settings.categories.language ~= false then
         for _, e in ipairs(mutes) do
@@ -164,11 +165,15 @@ local function step()
   local uri = item and item:uri()
   local ok, rev = pcall(vlc.var.get, libvlc, cc.REV_VAR)
   rev = ok and rev or 0
+  local ok_spu, spu_id = pcall(vlc.var.get, input, "spu-es")
+  if not ok_spu then spu_id = nil end
   if uri ~= state.uri then
     state.uri = uri
+    state.spu_id = spu_id
     if state.muted then set_mute(false) end
     reload()
-  elseif rev ~= state.rev then
+  elseif (spu_id ~= state.spu_id and not state.subs_added[uri]) or rev ~= state.rev then
+    state.spu_id = spu_id
     reload()
   end
   state.rev = rev
