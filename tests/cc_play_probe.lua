@@ -5,9 +5,9 @@ for _ = 1, 1200 do
   local input = vlc.object.input()
   if input then
     local t = vlc.var.get(input, "time") / 1000000
-    local aout = vlc.object.aout()
-    local muted = false
-    if aout then local ok, v = pcall(vlc.var.get, aout, "mute"); muted = ok and v end
+    -- Headless audio outputs report volume 0, so use the marker the
+    -- background script writes while it has VLC muted.
+    local muted = cc.exists(cc.join(cc.datadir(), "muted.flag"))
     log:write(string.format("%.3f %d %d\n", t, muted and 1 or 0, cc.intf_running() and 1 or 0))
     log:flush()
     if t > 45 then break end

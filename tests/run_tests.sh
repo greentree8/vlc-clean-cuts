@@ -23,7 +23,9 @@ export CC_EXT="$UD/lua/extensions/cleancuts.lua" CC_DATA="$UD/cleancuts"
 : > "$CC_RESULTS"
 
 TO=""; command -v timeout >/dev/null && TO="timeout 120"
-run() { $TO "$VLC" --no-media-library "$@" >>"$TMP/vlc.log" 2>&1 || true; }
+# A dummy audio output keeps runs deterministic (headless VLC can stall after seeking
+# when it plays through a real macOS audio device).
+run() { $TO "$VLC" --no-media-library --aout=dummy "$@" >>"$TMP/vlc.log" 2>&1 || true; }
 
 echo "Unit tests…";       run -I luaintf --lua-intf=cc_unit
 echo "Extension tests…";  run -I dummy --extraintf "luaintf{intf=cc_ext_test}" "$CC_MEDIA"
